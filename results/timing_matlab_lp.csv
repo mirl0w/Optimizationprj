@@ -1,0 +1,3 @@
+solver,ms,total,it
+linprog dual-simplex-highs,3.9845,85.9131661191881,87
+linprog interior-point,2.26175,85.9131890033394,6.86666666666667

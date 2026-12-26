@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Battery scheduling demo</title>
+<meta name="claude:search" content="Interactive demo that plans a home battery for one day with a linear program solved in the browser. Pick a site, a day, a solar forecast, battery size and peak price; line and bar charts show PV, load, charging and stored energy, and cards compare the bills.">
+<style>
+:root{color-scheme:light;--bg:#f9f9f9;--card:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;--blue:#257de0;--orange:#f47230;--band:#f1f1f1;--line:#ddd}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--blue:#338ced;--orange:#e76624;--band:#242424;--line:#333}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#0b0b0b;--card:#191919;--ink:#efefef;--ink2:#9c9c9c;--grid:#303030;--axis:#474747;--blue:#338ced;--orange:#e76624;--band:#242424;--line:#333}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,"Segoe UI",sans-serif}
+main{max-width:1120px;margin:auto;padding:24px 20px 40px}h1{font-size:24px;margin:0 0 4px}.sub{color:var(--ink2);margin:0 0 18px}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px 18px;padding:16px;background:var(--card);border:1px solid var(--line);border-radius:10px}
+label{display:block;font-size:13px;color:var(--ink2)}label b{color:var(--ink);font-weight:600;float:right}
+select,input[type=date],button{width:100%;margin-top:4px;padding:7px 8px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px}
+input[type=range]{width:100%;margin-top:8px;accent-color:var(--blue)}button{cursor:pointer}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:14px 0}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px}.stat span{font-size:13px;color:var(--ink2)}.stat strong{display:block;font-size:26px;line-height:1.25}
+.chart{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px 6px;margin-top:12px;position:relative}
+.chart h2{font-size:14px;margin:0;display:inline-block}.key{display:inline-flex;flex-wrap:wrap;gap:4px 16px;margin-left:14px;font-size:13px;color:var(--ink2)}
+.key i{display:inline-block;width:14px;height:3px;margin-right:6px;vertical-align:middle;border-radius:2px}
+svg{display:block;width:100%;height:auto;margin-top:4px}svg text{fill:var(--ink2);font-size:12px}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:12.5px;padding:7px 10px;border-radius:6px;display:none;white-space:pre;z-index:5}
+.note{color:var(--ink2);font-size:13px;margin-top:14px}
+</style></head><body><main>
+<h1>Battery scheduling demo</h1>
+<p class="sub">Pick a day and a forecast. The page plans the battery with a linear program, then bills the plan against the PV output that was really measured.</p>
+<div class="controls">
+<label>Site<select id="site"><option value="0">Site 1</option><option value="1">Site 2</option><option value="2">Site 3</option></select></label>
+<label>Day<input type="date" id="day" min="2013-07-01" max="2014-06-30" value="2014-01-03"></label>
+<label>Forecast<select id="model"><option value="1">SVR</option><option value="2">Random forest</option><option value="3">Linear regression</option><option value="4">Persistence</option></select></label>
+<label>Forecast scaling <b id="kv"></b><input type="range" id="k" min="0.5" max="1.5" step="0.05" value="1"></label>
+<label>Battery capacity <b id="Ev"></b><input type="range" id="E" min="2" max="20" step="1" value="10"></label>
+<label>Battery power <b id="Pv"></b><input type="range" id="P" min="1" max="10" step="0.5" value="5"></label>
+<label>Peak price <b id="pkv"></b><input type="range" id="pk" min="0.15" max="0.60" step="0.01" value="0.40"></label>
+<label>&nbsp;<button id="rnd">Random day</button></label>
+</div>
+<div class="stats">
+<div class="stat"><span>Bill without battery</span><strong id="s0"></strong></div>
+<div class="stat"><span>Bill with this plan</span><strong id="s1"></strong><span id="s1b"></span></div>
+<div class="stat"><span>Best possible (perfect forecast)</span><strong id="s2"></strong></div>
+<div class="stat"><span>Solver</span><strong id="s3"></strong><span id="s3b"></span></div>
+</div>
+<div class="chart"><h2>Power (kW)</h2><span class="key"><span><i style="background:var(--blue)"></i>PV forecast</span><span><i style="background:var(--ink)"></i>PV measured</span><span><i style="background:var(--orange)"></i>Load</span></span><svg id="c1" viewBox="0 0 1000 230" role="img" aria-label="PV forecast, measured PV and load by hour"></svg></div>
+<div class="chart"><h2>Planned battery power (kW)</h2><span class="key"><span><i style="background:var(--blue)"></i>Charge</span><span><i style="background:var(--orange)"></i>Discharge</span></span><svg id="c2" viewBox="0 0 1000 190" role="img" aria-label="Planned charging and discharging by hour"></svg></div>
+<div class="chart"><h2>Stored energy (kWh)</h2><svg id="c3" viewBox="0 0 1000 170" role="img" aria-label="Stored energy by hour"></svg></div>
+<p class="note">Shaded hours are the peak-price period, 15:00–21:00. PV and weather: GEFCom2014, three Australian sites, July 2013 to June 2014, scaled to 10 kW. Load: GEFCom2014 utility load scaled to a 4 kW peak. Prices are assumed: off-peak $0.15, shoulder $0.25, feed-in $0.05 per kWh.</p>
+</main><div id="tip"></div>
+<script>
+const raw=Uint8Array.from(atob("__DATA__"),c=>c.charCodeAt(0)),D=new Uint16Array(raw.buffer);
+const series=(k,d)=>Array.from(D.subarray(k*8760+d*24,k*8760+d*24+24),v=>v/10000);
+const $=i=>document.getElementById(i);
+
+// Mehrotra interior-point method for min c'x, Ax=b, x>=0 (port of python/battery.py)
+function chol(M,n){for(let j=0;j<n;j++){let s=M[j*n+j];for(let k=0;k<j;k++)s-=M[j*n+k]**2;const d=Math.sqrt(Math.max(s,1e-30));M[j*n+j]=d;
+ for(let i=j+1;i<n;i++){let t=M[i*n+j];for(let k=0;k<j;k++)t-=M[i*n+k]*M[j*n+k];M[i*n+j]=t/d}}return M}
+function csolve(L,n,b){const x=Float64Array.from(b);for(let i=0;i<n;i++){let s=x[i];for(let k=0;k<i;k++)s-=L[i*n+k]*x[k];x[i]=s/L[i*n+i]}
+ for(let i=n-1;i>=0;i--){let s=x[i];for(let k=i+1;k<n;k++)s-=L[k*n+i]*x[k];x[i]=s/L[i*n+i]}return x}
+function ipm(c,cols,b){ // cols[j] = [[row,value],...]
+ const n=c.length,m=b.length,mul=x=>{const r=new Float64Array(m);for(let j=0;j<n;j++)for(const[i,v]of cols[j])r[i]+=v*x[j];return r},
+ mulT=y=>cols.map(q=>q.reduce((s,[i,v])=>s+v*y[i],0)),
+ norm=d=>{const M=new Float64Array(m*m);for(let j=0;j<n;j++)for(const[i,v]of cols[j])for(const[k,w]of cols[j])if(k<=i)M[i*m+k]+=v*w*d[j];
+  for(let i=0;i<m;i++)M[i*m+i]*=1+1e-13;return chol(M,m)},
+ dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0),step=(v,d)=>{let a=1;for(let i=0;i<n;i++)if(d[i]<0)a=Math.min(a,-.995*v[i]/d[i]);return a};
+ let F=norm(new Array(n).fill(1)),x=mulT(csolve(F,m,b)),y=csolve(F,m,mul(c)),At=mulT(y),s=c.map((v,i)=>v-At[i]);
+ let dx=Math.max(-1.5*Math.min(...x),0),ds=Math.max(-1.5*Math.min(...s),0);x=x.map(v=>v+dx);s=s.map(v=>v+ds);
+ const xs=dot(x,s),sx=x.reduce((a,v)=>a+v),ss=s.reduce((a,v)=>a+v);x=x.map(v=>v+.5*xs/ss);s=s.map(v=>v+.5*xs/sx);
+ let it=0,best=[Infinity,x,0];for(;it<60;it++){const Ax=mul(x),rp=b.map((v,i)=>v-Ax[i]);At=mulT(y);const rd=c.map((v,i)=>v-At[i]-s[i]),mu=dot(x,s)/n;
+  if(Math.max(...rp.map(Math.abs))<1e-7*(1+Math.max(...b.map(Math.abs)))&&Math.max(mu,...rd.map(Math.abs))<1e-8){best=[0,x,it];break}
+  const er=Math.max(mu,...rp.map(Math.abs),...rd.map(Math.abs));if(er<best[0])best=[er,x,it];else if(it>best[2]+5)break;
+  const d=x.map((v,i)=>v/s[i]);F=norm(d);
+  const nt=rc=>{const h=mul(rc.map((v,i)=>d[i]*rd[i]-v/s[i])),dy=csolve(F,m,rp.map((v,i)=>v+h[i])),q=mulT(dy),dS=rd.map((v,i)=>v-q[i]);return[rc.map((v,i)=>v/s[i]-d[i]*dS[i]),dy,dS]};
+  let[a,,g]=nt(x.map((v,i)=>-v*s[i]));const p1=step(x,a),p2=step(s,g),mua=x.reduce((t,v,i)=>t+(v+p1*a[i])*(s[i]+p2*g[i]),0)/n,sg=(mua/mu)**3;
+  const[X,Y,S]=nt(x.map((v,i)=>sg*mu-v*s[i]-a[i]*g[i])),ap=step(x,X),ad=step(s,S);
+  x=x.map((v,i)=>v+ap*X[i]);y=y.map((v,i)=>v+ad*Y[i]);s=s.map((v,i)=>v+ad*S[i])}
+ if(best[0]>1e-4)throw Error('solver did not converge');return{x:best[1],it:best[2]}}
+
+function plan(load,pv,price,feed,E,P){const T=24,eta=.95,emin=.1*E,c=[],cols=[],b=[];
+ for(let t=0;t<T;t++)b.push(load[t]-pv[t]);for(let t=0;t<T;t++)b.push(0); // e shifted by emin, starts and ends at emin
+ const add=(k,q)=>{c.push(k);cols.push(q)};
+ for(let t=0;t<T;t++)add(price[t],[[t,1]]);for(let t=0;t<T;t++)add(-feed,[[t,-1]]);
+ for(let t=0;t<T;t++)add(0,[[t,-1],[T+t,-eta]]);for(let t=0;t<T;t++)add(0,[[t,1],[T+t,1/eta]]);
+ for(let t=0;t<T-1;t++)add(0,[[T+t,1],[T+t+1,-1]]);
+ const ub=[];for(let j=2*T;j<4*T;j++)ub.push([j,P]);for(let j=4*T;j<5*T-1;j++)ub.push([j,E-emin]);
+ for(const[j,u]of ub){cols[j].push([b.length,1]);add(0,[[b.length,1]]);b.push(u)}
+ const r=ipm(c,cols,b),g=k=>r.x.slice(k*T,k*T+T);
+ const e=r.x.slice(4*T,5*T-1).concat(0).map(v=>v+emin);
+ return{cost:c.reduce((s,v,i)=>s+v*r.x[i],0),c:g(2),d:g(3),e,it:r.it,emin}}
+const bill=(load,pv,price,feed,net)=>load.reduce((s,l,t)=>{const g=l-pv[t]+(net?net[t]:0);return s+(g>0?price[t]*g:feed*g)},0);
+
+function frame(H,lo,hi,ticks){const X=t=>46+(t+.5)*(1000-60)/24,Y=v=>H-24-(v-lo)/(hi-lo)*(H-38);
+ let s=`<rect x="${X(14.5)}" width="${X(20.5)-X(14.5)}" y="14" height="${H-38}" fill="var(--band)"/>`;
+ for(const v of ticks)s+=`<line x1="46" x2="986" y1="${Y(v)}" y2="${Y(v)}" stroke="var(${v===0?'--axis':'--grid'})"/><text x="38" y="${Y(v)+4}" text-anchor="end">${v}</text>`;
+ for(let t=0;t<24;t+=3)s+=`<text x="${X(t)}" y="${H-6}" text-anchor="middle">${String(t).padStart(2,"0")}:00</text>`;return{s,X,Y}}
+const path=(v,X,Y,c,w=2)=>`<path d="M${v.map((q,t)=>X(t)+" "+Y(q)).join("L")}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round"/>`;
+let cur;
+function run(){const z=+$("site").value,d=Math.round((Date.parse($("day").value)-Date.parse("2013-07-01"))/864e5);if(!(d>=0&&d<365))return;
+ const k=+$("k").value,E=+$("E").value,P=+$("P").value,pk=+$("pk").value,feed=.05;
+ $("kv").textContent="× "+k.toFixed(2);$("Ev").textContent=E+" kWh";$("Pv").textContent=P+" kW";$("pkv").textContent="$"+pk.toFixed(2);
+ const price=Array.from({length:24},(_,t)=>t<7||t>=22?.15:t>=15&&t<21?pk:.25);
+ const act=series(z*5,d).map(v=>v*10),fc=series(z*5+ +$("model").value,d).map(v=>v*10*k),load=series(15,d).map(v=>v*4);
+ const t0=performance.now(),p=plan(load,fc,price,feed,E,P),ms=performance.now()-t0,best=plan(load,act,price,feed,E,P);
+ const net=p.c.map((v,t)=>v-p.d[t]),b0=bill(load,act,price,feed),b1=bill(load,act,price,feed,net);
+ const m=v=>(v<0?"−$":"$")+Math.abs(v).toFixed(2);
+ $("s0").textContent=m(b0);$("s1").textContent=m(b1);$("s1b").textContent=(b1<=b0?"saves ":"costs an extra ")+m(Math.abs(b0-b1));$("s2").textContent=m(best.cost);
+ $("s3").textContent=p.it+" iterations";$("s3b").textContent=`interior point, ${ms.toFixed(0)} ms`;
+ const mx=Math.max(10,Math.ceil(Math.max(...fc)/5)*5);let f=frame(230,0,mx,mx>10?[0,5,10,15]:[0,5,10]);
+ $("c1").innerHTML=f.s+path(load,f.X,f.Y,"var(--orange)")+path(act,f.X,f.Y,"var(--ink)")+path(fc,f.X,f.Y,"var(--blue)");
+ const top=Math.max(2,Math.ceil(Math.max(...p.c,...p.d)));f=frame(190,-top,top,[-top,0,top]);
+ $("c2").innerHTML=f.s+net.map((v,t)=>Math.abs(v)<1e-4?"":`<rect x="${f.X(t)-15}" width="30" y="${Math.min(f.Y(v),f.Y(0))}" height="${Math.abs(f.Y(v)-f.Y(0))}" rx="3" fill="var(${v>0?'--blue':'--orange'})"/>`).join("");
+ f=frame(170,0,E,[0,E/2,E]);$("c3").innerHTML=f.s+path(p.e,f.X,f.Y,"var(--blue)");
+ cur={act,fc,load,net,e:p.e,price};window.demo={plan:p,b0,b1,best:best.cost}}
+for(const id of["c1","c2","c3"]){$(id).addEventListener("pointermove",ev=>{const r=$(id).getBoundingClientRect(),t=Math.max(0,Math.min(23,Math.floor(((ev.clientX-r.left)/r.width*1000-46)/(940/24))));
+ const n=v=>v.toFixed(2),q=$("tip");q.textContent=`${String(t).padStart(2,"0")}:00   $${cur.price[t].toFixed(2)}/kWh\nPV forecast ${n(cur.fc[t])} kW\nPV measured ${n(cur.act[t])} kW\nLoad ${n(cur.load[t])} kW\nBattery ${n(cur.net[t])} kW\nStored ${n(cur.e[t])} kWh`;
+ q.style.display="block";q.style.left=Math.min(ev.clientX+14,innerWidth-190)+"px";q.style.top=Math.min(ev.clientY+14,innerHeight-130)+"px"});$(id).addEventListener("pointerleave",()=>$("tip").style.display="none")}
+for(const id of["site","day","model","k","E","P","pk"])$(id).addEventListener("input",run);
+$("rnd").onclick=()=>{$("day").value=new Date(Date.parse("2013-07-01")+Math.floor(Math.random()*365)*864e5).toISOString().slice(0,10);run()};
+const FIELDS=["site","day","model","k","E","P","pk"],hot=window.claude?.hot;
+hot?.snapshot?.(()=>Object.fromEntries(FIELDS.map(i=>[i,$(i).value])));
+const start=d=>{for(const i of FIELDS)if(d&&d[i]!=null)$(i).value=d[i];run()};
+if(hot?.ready)hot.ready(start);
+run();
+</script></body></html>
